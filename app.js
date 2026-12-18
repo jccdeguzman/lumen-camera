@@ -10,11 +10,16 @@ const FS = `precision highp float;
 varying vec2 uv;varying vec2 sc;uniform sampler2D tex;uniform sampler2D lut;
 uniform vec2 res;uniform vec2 texel;uniform float seed;uniform float amount;
 uniform float exposure,temp,tint,contrast,sat,vib,mono,halation,bloom,softness,edgeBlur,vignette,grain,grainSize,fringe;
-uniform vec3 monoMix,shTint,hiTint,leak;
+uniform vec3 monoMix,shTint,hiTint,leak,bandShift,bandSat;uniform float bands;
 const vec3 L=vec3(.2126,.7152,.0722);
 float hash(vec2 p){p=fract(p*vec2(443.897,441.423));p+=dot(p,p.yx+19.19);return fract((p.x+p.y)*p.x);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+vec3 rgb2hsv(vec3 c){vec4 K=vec4(0.,-1./3.,2./3.,-1.);vec4 p=mix(vec4(c.bg,K.wz),vec4(c.gb,K.xy),step(c.b,c.g));
+ vec4 q=mix(vec4(p.xyw,c.r),vec4(c.r,p.yzx),step(p.x,c.r));float d=q.x-min(q.w,q.y);float e=1e-10;
+ return vec3(abs(q.z+(q.w-q.y)/(6.*d+e)),d/(q.x+e),q.x);}
+vec3 hsv2rgb(vec3 c){vec3 p=abs(fract(c.xxx+vec3(1.,2./3.,1./3.))*6.-3.);return c.z*mix(vec3(1.),clamp(p-1.,0.,1.),c.y);}
+float bandW(float h,float ctr){float d=abs(fract(h-ctr+.5)-.5);return 1.-smoothstep(0.,.21,d);}
 float curve(float x){return texture2D(lut,vec2(clamp(x,0.,1.)*(255./256.)+.5/256.,.5)).r;}
 void main(){
  float asp=res.x/res.y;vec2 dc=(sc-.5)*vec2(asp,1.);float er=length(dc)/length(vec2(asp,1.)*.5);
@@ -31,6 +36,8 @@ void main(){
   c=mix(c,b/12.,soft);glow=vec3(g/12.);}
  c*=exp2(exposure);
  c.r*=1.+temp*.15;c.b*=1.-temp*.15;c.g*=1.-tint*.1;
+ if(bands>.5&&mono<.5){vec3 h=rgb2hsv(clamp(c,0.,1.));vec3 w=vec3(bandW(h.x,0.),bandW(h.x,1./3.),bandW(h.x,2./3.));
+  h.x=fract(h.x+dot(w,bandShift));h.y=clamp(h.y*(1.+dot(w,bandSat)),0.,1.);c=hsv2rgb(h);}
  if(mono>.5)c=vec3(dot(c,monoMix));
  c=vec3(curve(c.r),curve(c.g),curve(c.b));
  vec3 s3=c*c*(3.-2.*c);
@@ -120,6 +127,10 @@ class Renderer {
     for (const k of ["halation", "bloom", "softness", "edgeBlur", "vignette", "grain"]) u(k, (f[k] ?? 0) / 100);
     u("grainSize", 1 + (f.grainSize ?? 1.5) * 0.6); u("fringe", f.fringe ?? 0);
     gl.uniform3fv(this.loc("leak"), f.leak ? leak : [0, 0, 0]);
+    const b = f.bands || {}, band = (k, i) => (b[k]?.[i] ?? 0);
+    u("bands", f.bands ? 1 : 0);
+    gl.uniform3f(this.loc("bandShift"), band("red", 0) / 360, band("green", 0) / 360, band("blue", 0) / 360);
+    gl.uniform3f(this.loc("bandSat"), band("red", 1) / 100, band("green", 1) / 100, band("blue", 1) / 100);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
@@ -131,8 +142,8 @@ const RATIOS = [["3:4", 3 / 4], ["1:1", 1], ["9:16", 9 / 16]];
 const TIMERS = [0, 3, 10];
 const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("cam." + k)); localStorage.setItem("cam." + k, JSON.stringify(v)); } catch { return null; } };
 const st = {
-  look: Math.min(store("look") ?? 0, FILTERS.length - 1),
-  amount: store("amount") ?? 100,
+  look: Math.max(0, FILTERS.findIndex((f) => f.id === store("lookId"))),
+  amounts: store("amounts") ?? {},
   ratio: store("ratio") ?? 0,
   timer: store("timer") ?? 0,
   grid: store("grid") ?? false,
@@ -203,7 +214,7 @@ function tick() {
     const [sw, sh] = srcSize();
     const look = st.compare ? FILTERS[0] : FILTERS[st.look];
     R.draw(st.still || video, sw, sh, st.crop, look, {
-      amount: st.compare ? 0 : st.amount / 100, flip: st.live && st.facing === "user", seed: (performance.now() / 1000) % 10, leak: st.leak,
+      amount: st.compare ? 0 : amount() / 100, flip: st.live && st.facing === "user", seed: (performance.now() / 1000) % 10, leak: st.leak,
     });
   }
   if (frameMeta && st.live && !st.still) video.requestVideoFrameCallback(tick); else requestAnimationFrame(tick);
@@ -227,7 +238,7 @@ function makeThumbs() {
 function selectLook(i, scroll = true) {
   i = Math.max(0, Math.min(FILTERS.length - 1, i));
   if (i === st.look && !scroll) return;
-  st.look = i; store("look", i);
+  st.look = i; store("lookId", FILTERS[i].id); syncControls();
   [...$("looks").children].forEach((b, j) => { b.classList.toggle("sel", j === i); b.setAttribute("aria-selected", j === i); });
   $("frame").classList.toggle("instant", FILTERS[i].frame === "instant");
   if (FILTERS[i].leak) st.leak = randLeak();
@@ -262,18 +273,19 @@ $("frame").addEventListener("pointercancel", endPress);
 $("frame").addEventListener("contextmenu", (e) => e.preventDefault());
 
 // ---------- controls ----------
+const amount = () => st.amounts[FILTERS[st.look].id] ?? 100;
 function syncControls() {
   $("ratio").textContent = RATIOS[st.ratio][0];
   $("timer").textContent = st.timer ? `${TIMERS[st.timer]}s` : "Timer off";
   $("timer").classList.toggle("on", !!st.timer);
   $("gridBtn").classList.toggle("on", st.grid);
   $("grid").classList.toggle("on", st.grid);
-  $("amt").value = st.amount; $("amtV").textContent = st.amount;
+  $("amt").value = amount(); $("amtV").textContent = amount();
 }
 $("ratio").onclick = () => { st.ratio = (st.ratio + 1) % RATIOS.length; store("ratio", st.ratio); syncControls(); layout(); };
 $("timer").onclick = () => { st.timer = (st.timer + 1) % TIMERS.length; store("timer", st.timer); syncControls(); };
 $("gridBtn").onclick = () => { st.grid = !st.grid; store("grid", st.grid); syncControls(); };
-$("amt").oninput = (e) => { st.amount = +e.target.value; $("amtV").textContent = st.amount; store("amount", st.amount); };
+$("amt").oninput = (e) => { const v = +e.target.value; st.amounts[FILTERS[st.look].id] = v; $("amtV").textContent = v; store("amounts", st.amounts); };
 $("flip").onclick = () => {
   if (st.still && !st.live) return toast("Switching cameras needs the live camera.");
   st.facing = st.facing === "user" ? "environment" : "user"; store("facing", st.facing);
@@ -324,7 +336,7 @@ async function capture() {
   const out = document.createElement("canvas");
   out.width = Math.round(sw * crop[2] * s); out.height = Math.round(sh * crop[3] * s);
   const OR = new Renderer(out);
-  OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: st.amount / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak });
+  OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: amount() / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak });
   st.leak = randLeak();
   let final = out;
   if (FILTERS[st.look].frame === "instant") final = instantFrame(out);
