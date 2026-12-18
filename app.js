@@ -333,11 +333,11 @@ function segment() {
 }
 async function setMode(p) {
   st.portrait = p; store("portrait", p);
-  document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("sel", (b.dataset.m === "portrait") === p));
+  document.querySelectorAll("#modes button[data-m]").forEach((b) => b.classList.toggle("sel", (b.dataset.m === "portrait") === p));
   $("depthRow").hidden = !p;
   if (p && !seg) { toast("Loading portrait mode…"); try { await loadSeg(); toast("Portrait mode works best with a person 1–2 m away."); } catch { toast("Portrait mode couldn't start on this device."); st.portrait = false; setMode(false); } }
 }
-$("modes").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setMode(b.dataset.m === "portrait"); });
+$("modes").addEventListener("click", (e) => { const b = e.target.closest("button[data-m]"); if (b) { setMode(b.dataset.m === "portrait"); if (b.dataset.m === "portrait") toggleAdjust(true); } });
 $("depth").oninput = (e) => { st.depth = depthFromF(+e.target.value); $("depthV").textContent = "f/" + (+e.target.value).toFixed(1); store("fstop", +e.target.value); };
 const depthFromF = (f) => Math.max(0, Math.min(1, (16 - f) / (16 - 1.4))) ** 1.5;
 
@@ -383,7 +383,13 @@ function selectLook(i, scroll = true) {
   const lb = $("label"); lb.textContent = FILTERS[i].name; lb.classList.add("on");
   clearTimeout(selectLook.t); selectLook.t = setTimeout(() => lb.classList.remove("on"), 900);
 }
-$("looks").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) selectLook(+b.dataset.i); });
+$("looks").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return;
+  if (+b.dataset.i === st.look) toggleAdjust(); else selectLook(+b.dataset.i); });
+// strength / depth sliders float over the viewfinder only when wanted, to keep the picture large
+function toggleAdjust(on = !$("adjust").classList.contains("on")) {
+  $("adjust").classList.toggle("on", on); $("adjBtn").setAttribute("aria-expanded", on);
+}
+$("adjBtn").onclick = () => toggleAdjust();
 let scrollT;
 $("looks").addEventListener("scroll", () => {
   clearTimeout(scrollT);
