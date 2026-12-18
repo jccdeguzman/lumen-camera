@@ -1,0 +1,415 @@
+import { FILTERS, GROUPS } from "./filters.js";
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- WebGL renderer ----------
+const VS = `attribute vec2 p;varying vec2 uv;varying vec2 sc;uniform vec4 crop;uniform float flipX;
+void main(){vec2 t=p*.5+.5;sc=t;t.y=1.-t.y;if(flipX>.5)t.x=1.-t.x;uv=crop.xy+t*crop.zw;gl_Position=vec4(p,0,1);}`;
+
+const FS = `precision highp float;
+varying vec2 uv;varying vec2 sc;uniform sampler2D tex;uniform sampler2D lut;
+uniform vec2 res;uniform vec2 texel;uniform float seed;uniform float amount;
+uniform float exposure,temp,tint,contrast,sat,vib,mono,halation,bloom,softness,edgeBlur,vignette,grain,grainSize,fringe;
+uniform vec3 monoMix,shTint,hiTint,leak;
+const vec3 L=vec3(.2126,.7152,.0722);
+float hash(vec2 p){p=fract(p*vec2(443.897,441.423));p+=dot(p,p.yx+19.19);return fract((p.x+p.y)*p.x);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+float curve(float x){return texture2D(lut,vec2(clamp(x,0.,1.)*(255./256.)+.5/256.,.5)).r;}
+void main(){
+ float asp=res.x/res.y;vec2 dc=(sc-.5)*vec2(asp,1.);float er=length(dc)/length(vec2(asp,1.)*.5);
+ vec3 o=texture2D(tex,uv).rgb;vec3 c=o;
+ if(fringe>0.){vec2 off=(sc-.5)*2.*fringe*texel*res.y/1080.;
+  c=vec3(texture2D(tex,uv+off).r,o.g,texture2D(tex,uv-off).b);}
+ float soft=clamp(softness+edgeBlur*smoothstep(.3,1.,er)*1.6,0.,1.);
+ float glowAmt=halation+bloom;vec3 glow=vec3(0);
+ if(soft>0.||glowAmt>0.){
+  float r=res.y/1080.*(5.+10.*soft);vec3 b=vec3(0);float g=0.;
+  for(int i=0;i<12;i++){float a=float(i)*.5236+(i>5?.26:0.);float rr=i>5?r*2.4:r;
+   vec3 s=texture2D(tex,uv+vec2(cos(a),sin(a))*rr*texel).rgb;b+=s;
+   g+=max(dot(s,L)*exp2(exposure)-.72,0.);}
+  c=mix(c,b/12.,soft);glow=vec3(g/12.);}
+ c*=exp2(exposure);
+ c.r*=1.+temp*.15;c.b*=1.-temp*.15;c.g*=1.-tint*.1;
+ if(mono>.5)c=vec3(dot(c,monoMix));
+ c=vec3(curve(c.r),curve(c.g),curve(c.b));
+ vec3 s3=c*c*(3.-2.*c);
+ c=contrast>0.?mix(c,s3,min(contrast*1.4,1.)):mix(c,vec3(.5),-contrast*.6);
+ float l=dot(c,L);float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b));
+ c=mix(vec3(l),c,max(0.,1.+sat+vib*(1.-clamp((mx-mn)*2.,0.,1.))));
+ l=clamp(dot(c,L),0.,1.);
+ c+=shTint*(1.-smoothstep(0.,.65,l))+hiTint*smoothstep(.35,1.,l);
+ c+=glow*(vec3(1.,.32,.12)*halation*2.2+vec3(1.,.97,.92)*bloom*1.6);
+ c*=1.-vignette*.85*smoothstep(.35,1.15,er);
+ if(leak.z>0.){vec2 lv=(sc-leak.xy)*vec2(asp,1.);float m=exp(-dot(lv,lv)*2.5)*leak.z;
+  c=1.-(1.-clamp(c,0.,1.))*(1.-vec3(1.,.42,.12)*m);}
+ if(grain>0.){vec2 q=gl_FragCoord.xy/(grainSize*res.y/1440.);
+  float n=noise(q+seed*91.7)*.6+noise(q*2.1-seed*37.3)*.4;
+  float lm=clamp(dot(c,L),0.,1.);c+=(n-.5)*grain*.3*(1.-pow(abs(lm-.5)*2.,2.)*.6);}
+ c=clamp(c,0.,1.);
+ gl_FragColor=vec4(mix(o,c,amount),1.);
+}`;
+
+// hue in degrees -> RGB (full saturation), centred on zero so it can be added as a tint
+function hueTint([h, s] = [0, 0], k) {
+  const f = (n) => { const x = (n + h / 60) % 6; return 1 - Math.max(0, Math.min(x, 4 - x, 1)); };
+  const rgb = [f(5), f(3), f(1)]; const m = (rgb[0] + rgb[1] + rgb[2]) / 3;
+  return rgb.map((v) => (v - m) * (s / 100) * k);
+}
+// 256-entry tone curve through black point, curve points and white point (monotone cubic)
+function buildLut(f) {
+  const pts = [[0, f.black ?? 0], ...(f.curve ?? []), [255, f.white ?? 255]].map(([x, y]) => [x / 255, y / 255]);
+  const n = pts.length, d = [], m = [];
+  for (let i = 0; i < n - 1; i++) d[i] = (pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]);
+  m[0] = d[0]; m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+  const out = new Uint8Array(256);
+  for (let j = 0, i = 0; j < 256; j++) {
+    const x = j / 255; while (i < n - 2 && x > pts[i + 1][0]) i++;
+    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], h = x1 - x0, t = (x - x0) / h;
+    const t2 = t * t, t3 = t2 * t;
+    const y = (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * h * m[i + 1];
+    out[j] = Math.round(Math.max(0, Math.min(1, y)) * 255);
+  }
+  return out;
+}
+
+class Renderer {
+  constructor(canvas) {
+    const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true, antialias: false, premultipliedAlpha: false });
+    if (!gl) throw new Error("WebGL is not available on this device.");
+    this.gl = gl; this.canvas = canvas;
+    const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+    const pr = gl.createProgram();
+    gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(pr); gl.useProgram(pr); this.pr = pr;
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const mk = (unit) => { gl.activeTexture(gl.TEXTURE0 + unit); const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+        gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
+    this.lutTex = mk(1); this.srcTex = mk(0);
+    gl.uniform1i(gl.getUniformLocation(pr, "tex"), 0); gl.uniform1i(gl.getUniformLocation(pr, "lut"), 1);
+    this.u = {}; this.lutFor = null;
+  }
+  loc(n) { return this.u[n] ??= this.gl.getUniformLocation(this.pr, n); }
+  // src: video/image/canvas; sw,sh: source size; crop: [x,y,w,h] in 0..1
+  draw(src, sw, sh, crop, f, { amount = 1, flip = false, seed = 0, leak = [0, 0, 0] } = {}) {
+    const gl = this.gl, u = (n, v) => gl.uniform1f(this.loc(n), v);
+    if (this.lutFor !== f) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 256, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, f._lut ??= buildLut(f));
+      gl.activeTexture(gl.TEXTURE0); this.lutFor = f;
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, src);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.uniform4f(this.loc("crop"), ...crop);
+    u("flipX", flip ? 1 : 0);
+    gl.uniform2f(this.loc("res"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(this.loc("texel"), 1 / sw, 1 / sh);
+    u("seed", seed); u("amount", amount);
+    u("exposure", f.exposure ?? 0); u("temp", (f.temp ?? 0) / 100); u("tint", (f.tint ?? 0) / 100);
+    u("contrast", (f.contrast ?? 0) / 100); u("sat", (f.sat ?? 0) / 100); u("vib", (f.vibrance ?? 0) / 100);
+    u("mono", f.mono ? 1 : 0); gl.uniform3fv(this.loc("monoMix"), f.mono ?? [0.3, 0.59, 0.11]);
+    gl.uniform3fv(this.loc("shTint"), hueTint(f.shadows, 0.55));
+    gl.uniform3fv(this.loc("hiTint"), hueTint(f.highs, 0.45));
+    for (const k of ["halation", "bloom", "softness", "edgeBlur", "vignette", "grain"]) u(k, (f[k] ?? 0) / 100);
+    u("grainSize", 1 + (f.grainSize ?? 1.5) * 0.6); u("fringe", f.fringe ?? 0);
+    gl.uniform3fv(this.loc("leak"), f.leak ? leak : [0, 0, 0]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+}
+const randLeak = () => { const e = Math.floor(Math.random() * 4); const t = Math.random();
+  const xy = [[t, -0.05], [1.05, t], [t, 1.05], [-0.05, t]][e]; return [...xy, 0.35 + Math.random() * 0.45]; };
+
+// ---------- state ----------
+const RATIOS = [["3:4", 3 / 4], ["1:1", 1], ["9:16", 9 / 16]];
+const TIMERS = [0, 3, 10];
+const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("cam." + k)); localStorage.setItem("cam." + k, JSON.stringify(v)); } catch { return null; } };
+const st = {
+  look: Math.min(store("look") ?? 0, FILTERS.length - 1),
+  amount: store("amount") ?? 100,
+  ratio: store("ratio") ?? 0,
+  timer: store("timer") ?? 0,
+  grid: store("grid") ?? false,
+  facing: store("facing") ?? "environment",
+  stream: null, still: null, live: false, compare: false, busy: false, leak: randLeak(),
+};
+
+const video = document.createElement("video");
+video.playsInline = true; video.muted = true; video.setAttribute("playsinline", "");
+const cv = $("cv");
+let R;
+try { R = new Renderer(cv); } catch (e) { showMsg("This device can't run the filters", e.message); }
+const thumbCv = document.createElement("canvas"); thumbCv.width = thumbCv.height = 104;
+let TR; try { TR = new Renderer(thumbCv); } catch {}
+
+function srcSize() {
+  if (st.still) return [st.still.width, st.still.height];
+  return [video.videoWidth, video.videoHeight];
+}
+function cropFor(sw, sh, ratio) {
+  const want = ratio, have = sw / sh;
+  if (have > want) { const w = want / have; return [(1 - w) / 2, 0, w, 1]; }
+  const h = have / want; return [0, (1 - h) / 2, 1, h];
+}
+function layout() {
+  const [sw, sh] = srcSize(); if (!sw) return;
+  let r = RATIOS[st.ratio][1];
+  if (sw > sh) r = 1 / r; // landscape source (e.g. imported photo)
+  const crop = cropFor(sw, sh, r);
+  // cap preview to ~1440 px tall for speed; capture renders full size
+  const scale = Math.min(1, 1440 / (sh * crop[3]));
+  cv.width = Math.round(sw * crop[2] * scale); cv.height = Math.round(sh * crop[3] * scale);
+  $("frame").style.aspectRatio = `${cv.width}/${cv.height}`;
+  st.crop = crop;
+}
+
+// ---------- camera ----------
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) return noCamera();
+  st.stream?.getTracks().forEach((t) => t.stop());
+  try {
+    st.stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: st.facing, width: { ideal: 4032 }, height: { ideal: 3024 } },
+    });
+  } catch (e) {
+    return noCamera(e.name === "NotAllowedError" ? "Camera access was declined. Allow it in Settings, or take a photo instead." : null);
+  }
+  video.srcObject = st.stream;
+  await video.play().catch(() => {});
+  st.live = true; st.still = null;
+  $("msg").classList.remove("on");
+  await new Promise((r) => video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true }));
+  layout(); setTimeout(makeThumbs, 600);
+}
+function noCamera(why) {
+  st.live = false;
+  showMsg("Camera isn't available here", why || "This page can't open the live camera. Take a photo with your phone's camera and apply the filters to it.", true);
+}
+function showMsg(t, p, btn) {
+  $("msgT").textContent = t; $("msgP").textContent = p; $("msgB").hidden = !btn; $("msg").classList.add("on");
+}
+
+// ---------- render loop ----------
+const frameMeta = "requestVideoFrameCallback" in HTMLVideoElement.prototype;
+function tick() {
+  if (R && (st.still || (st.live && video.readyState >= 2))) {
+    const [sw, sh] = srcSize();
+    const look = st.compare ? FILTERS[0] : FILTERS[st.look];
+    R.draw(st.still || video, sw, sh, st.crop, look, {
+      amount: st.compare ? 0 : st.amount / 100, flip: st.live && st.facing === "user", seed: (performance.now() / 1000) % 10, leak: st.leak,
+    });
+  }
+  if (frameMeta && st.live && !st.still) video.requestVideoFrameCallback(tick); else requestAnimationFrame(tick);
+}
+
+// ---------- looks strip ----------
+function renderLooks() {
+  $("looks").innerHTML = FILTERS.map((f, i) =>
+    `<button role="option" data-i="${i}" class="${i === st.look ? "sel" : ""}" aria-selected="${i === st.look}"${i === 0 || FILTERS[i - 1].group !== f.group ? ` data-g="${GROUPS[f.group]}"` : ""}><i></i><span></span></button>`).join("");
+  [...$("looks").children].forEach((b, i) => (b.lastChild.textContent = FILTERS[i].name));
+}
+function makeThumbs() {
+  if (!TR) return;
+  const [sw, sh] = srcSize(); if (!sw) return;
+  const crop = cropFor(sw, sh, 1);
+  [...$("looks").children].forEach((b, i) => {
+    TR.draw(st.still || video, sw, sh, crop, FILTERS[i], { flip: st.live && st.facing === "user", seed: 1, leak: [0.85, -0.05, 0.6] });
+    b.firstChild.style.backgroundImage = `url(${thumbCv.toDataURL("image/jpeg", 0.7)})`;
+  });
+}
+function selectLook(i, scroll = true) {
+  i = Math.max(0, Math.min(FILTERS.length - 1, i));
+  if (i === st.look && !scroll) return;
+  st.look = i; store("look", i);
+  [...$("looks").children].forEach((b, j) => { b.classList.toggle("sel", j === i); b.setAttribute("aria-selected", j === i); });
+  $("frame").classList.toggle("instant", FILTERS[i].frame === "instant");
+  if (FILTERS[i].leak) st.leak = randLeak();
+  if (scroll) $("looks").children[i].scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  const lb = $("label"); lb.textContent = FILTERS[i].name; lb.classList.add("on");
+  clearTimeout(selectLook.t); selectLook.t = setTimeout(() => lb.classList.remove("on"), 900);
+}
+$("looks").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) selectLook(+b.dataset.i); });
+let scrollT;
+$("looks").addEventListener("scroll", () => {
+  clearTimeout(scrollT);
+  scrollT = setTimeout(() => {
+    const box = $("looks"), mid = box.scrollLeft + box.clientWidth / 2;
+    let best = 0, bd = 1e9;
+    [...box.children].forEach((b, i) => { const d = Math.abs(b.offsetLeft + b.offsetWidth / 2 - mid); if (d < bd) { bd = d; best = i; } });
+    selectLook(best, false);
+  }, 90);
+}, { passive: true });
+
+// swipe on the viewfinder to change look, hold to compare with original
+let tx = null, holdT;
+$("frame").addEventListener("pointerdown", (e) => { tx = e.clientX; holdT = setTimeout(() => (st.compare = true), 350); });
+const endPress = (e) => {
+  clearTimeout(holdT);
+  if (!st.compare && tx !== null && e.clientX !== undefined) {
+    const dx = e.clientX - tx; if (Math.abs(dx) > 40) selectLook(st.look + (dx < 0 ? 1 : -1));
+  }
+  st.compare = false; tx = null;
+};
+$("frame").addEventListener("pointerup", endPress);
+$("frame").addEventListener("pointercancel", endPress);
+$("frame").addEventListener("contextmenu", (e) => e.preventDefault());
+
+// ---------- controls ----------
+function syncControls() {
+  $("ratio").textContent = RATIOS[st.ratio][0];
+  $("timer").textContent = st.timer ? `${TIMERS[st.timer]}s` : "Timer off";
+  $("timer").classList.toggle("on", !!st.timer);
+  $("gridBtn").classList.toggle("on", st.grid);
+  $("grid").classList.toggle("on", st.grid);
+  $("amt").value = st.amount; $("amtV").textContent = st.amount;
+}
+$("ratio").onclick = () => { st.ratio = (st.ratio + 1) % RATIOS.length; store("ratio", st.ratio); syncControls(); layout(); };
+$("timer").onclick = () => { st.timer = (st.timer + 1) % TIMERS.length; store("timer", st.timer); syncControls(); };
+$("gridBtn").onclick = () => { st.grid = !st.grid; store("grid", st.grid); syncControls(); };
+$("amt").oninput = (e) => { st.amount = +e.target.value; $("amtV").textContent = st.amount; store("amount", st.amount); };
+$("flip").onclick = () => {
+  if (st.still && !st.live) return toast("Switching cameras needs the live camera.");
+  st.facing = st.facing === "user" ? "environment" : "user"; store("facing", st.facing);
+  if (st.still) { st.still = null; }
+  startCamera();
+};
+$("import").onclick = () => $("file").click();
+$("msgB").onclick = () => $("snap").click();
+for (const id of ["file", "snap"]) $(id).onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try {
+    const bmp = await loadImage(f);
+    st.still = bmp; $("msg").classList.remove("on"); layout(); makeThumbs();
+    toast(st.live ? "Editing a photo. Tap the shutter to save this look, or switch camera to go back." : "Pick a look, then tap the shutter to keep it.");
+    requestAnimationFrame(tick);
+  } catch { toast("That photo couldn't be opened."); }
+};
+async function loadImage(file) {
+  // downscale very large photos to stay inside GPU texture limits
+  const max = Math.min(R.gl.getParameter(R.gl.MAX_TEXTURE_SIZE), 4096);
+  const img = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(async () => {
+    const i = new Image(); i.src = URL.createObjectURL(file); await i.decode(); return i;
+  });
+  const s = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+// ---------- capture ----------
+$("shutter").onclick = async () => {
+  if (st.busy || !R) return;
+  if (!st.live && !st.still) return $("snap").click();
+  st.busy = true;
+  for (let n = TIMERS[st.timer]; n > 0 && !st.still; n--) { $("count").textContent = n; await sleep(1000); }
+  $("count").textContent = "";
+  $("flash").classList.remove("go"); void $("flash").offsetWidth; $("flash").classList.add("go");
+  navigator.vibrate?.(15);
+  try { await capture(); } catch (e) { toast("Couldn't save that photo: " + e.message); }
+  st.busy = false;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function capture() {
+  const [sw, sh] = srcSize(); const crop = st.crop;
+  const max = R.gl.getParameter(R.gl.MAX_TEXTURE_SIZE);
+  const s = Math.min(1, max / Math.max(sw * crop[2], sh * crop[3]));
+  const out = document.createElement("canvas");
+  out.width = Math.round(sw * crop[2] * s); out.height = Math.round(sh * crop[3] * s);
+  const OR = new Renderer(out);
+  OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: st.amount / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak });
+  st.leak = randLeak();
+  let final = out;
+  if (FILTERS[st.look].frame === "instant") final = instantFrame(out);
+  const blob = await new Promise((r) => final.toBlob(r, "image/jpeg", 0.93));
+  if (!blob) throw new Error("the image was empty");
+  const thumb = await makeSmall(final);
+  OR.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  const item = { id: Date.now(), look: FILTERS[st.look].name, w: final.width, h: final.height, blob, thumb };
+  await db.put(item);
+  shots.unshift(item); setThumb();
+}
+// instant-print border: thin sides and top, deep bottom
+function instantFrame(img) {
+  const side = Math.round(img.width * 0.055), bottom = Math.round(img.width * 0.22);
+  const c = document.createElement("canvas"); c.width = img.width + side * 2; c.height = img.height + side + bottom;
+  const x = c.getContext("2d"); x.fillStyle = "#f3efe6"; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(img, side, side); return c;
+}
+async function makeSmall(src) {
+  const c = document.createElement("canvas"); const s = 240 / Math.max(src.width, src.height);
+  c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.7);
+}
+
+// ---------- roll (kept in this browser with IndexedDB) ----------
+const db = {
+  open() { return this.p ??= new Promise((res, rej) => { const r = indexedDB.open("camroll", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("shots", { keyPath: "id" });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async tx(mode, fn) { const d = await this.open(); return new Promise((res, rej) => {
+    const t = d.transaction("shots", mode); const q = fn(t.objectStore("shots")); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); },
+  put(x) { return this.tx("readwrite", (s) => s.put(x)).catch(() => {}); },
+  del(id) { return this.tx("readwrite", (s) => s.delete(id)).catch(() => {}); },
+  all() { return this.tx("readonly", (s) => s.getAll()).catch(() => []); },
+};
+let shots = [], cur = 0;
+function setThumb() { $("thumb").style.backgroundImage = shots[0] ? `url(${shots[0].thumb})` : ""; }
+$("thumb").onclick = () => { if (!shots.length) return toast("No photos yet."); cur = 0; openRoll(); };
+let objUrl;
+function openRoll() {
+  $("roll").classList.add("on");
+  $("strip").innerHTML = shots.map((s, i) => `<button data-i="${i}" aria-label="Photo ${i + 1}" style="background-image:url(${s.thumb})"></button>`).join("");
+  showShot(cur);
+}
+function showShot(i) {
+  cur = i; const s = shots[i]; if (!s) return closeRoll();
+  if (objUrl) URL.revokeObjectURL(objUrl);
+  objUrl = URL.createObjectURL(s.blob); $("rollImg").src = objUrl;
+  $("rollInfo").textContent = s.look;
+  [...$("strip").children].forEach((b, j) => b.classList.toggle("sel", j === i));
+}
+function closeRoll() { $("roll").classList.remove("on"); }
+$("strip").onclick = (e) => { const b = e.target.closest("button"); if (b) showShot(+b.dataset.i); };
+$("rollClose").onclick = closeRoll;
+$("rollDel").onclick = async () => {
+  const s = shots[cur]; if (!s) return;
+  if ($("rollDel").dataset.arm !== String(s.id)) { $("rollDel").dataset.arm = s.id; $("rollDel").textContent = "Tap to confirm"; setTimeout(() => { $("rollDel").dataset.arm = ""; $("rollDel").textContent = "Delete"; }, 2500); return; }
+  $("rollDel").dataset.arm = ""; $("rollDel").textContent = "Delete";
+  await db.del(s.id); shots.splice(cur, 1); setThumb();
+  if (!shots.length) return closeRoll();
+  openRoll(); showShot(Math.min(cur, shots.length - 1));
+};
+$("rollSave").onclick = async () => {
+  const s = shots[cur]; if (!s) return;
+  const name = `IMG_${new Date(s.id).toISOString().slice(0, 19).replace(/\D/g, "")}.jpg`;
+  const file = new File([s.blob], name, { type: "image/jpeg" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const dl = await window.claude?.use?.("downloads").catch(() => null);
+  if (dl) { try { await dl.save({ filename: name, data: s.blob }); return; } catch { return toast("Save was cancelled."); } }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(s.blob); a.download = name; a.click();
+  toast("If nothing downloaded, press and hold the photo to save it.");
+};
+
+function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 3200); }
+
+// ---------- boot ----------
+renderLooks(); syncControls(); $("frame").classList.toggle("instant", FILTERS[st.look].frame === "instant");
+requestAnimationFrame(() => $("looks").children[st.look]?.scrollIntoView({ inline: "center", block: "nearest" }));
+db.all().then((a) => { shots = (a || []).sort((x, y) => y.id - x.id); setThumb(); });
+if (R) { startCamera().then(() => requestAnimationFrame(tick)); }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { st.stream?.getTracks().forEach((t) => t.stop()); st.live = false; }
+  else if (!st.still) startCamera().then(() => requestAnimationFrame(tick));
+});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
