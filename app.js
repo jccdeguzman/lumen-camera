@@ -424,4 +424,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) { st.stream?.getTracks().forEach((t) => t.stop()); st.live = false; }
   else if (!st.still) startCamera().then(() => requestAnimationFrame(tick));
 });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  // when a new version takes over, reload once so the new looks appear straight away
+  const had = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {});
+}
