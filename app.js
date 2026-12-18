@@ -168,16 +168,39 @@ function cropFor(sw, sh, ratio) {
   if (have > want) { const w = want / have; return [(1 - w) / 2, 0, w, 1]; }
   const h = have / want; return [0, (1 - h) / 2, 1, h];
 }
+// Instant-print frames. Sizes are fractions of the picture's width; aspect is the picture's width/height.
+const FRAMES = {
+  instant: { aspect: 1, side: 0.057, top: 0.07, bottom: 0.285, paper: "#f3efe6" },      // classic square print
+  mini: { aspect: 46 / 62, side: 0.087, top: 0.15, bottom: 0.39, paper: "#f6f4ef" },     // credit-card size print
+  wide: { aspect: 99 / 62, side: 0.045, top: 0.07, bottom: 0.17, paper: "#f4f2ec" },     // landscape print
+  peel: { aspect: 3 / 4, side: 0.05, top: 0.05, bottom: 0.08, paper: "#1d1916" },        // peel-apart, dark border
+};
+const frameOf = (f) => FRAMES[f.frame] || null;
+function placeFrame() {
+  const fr = frameOf(FILTERS[st.look]), box = $("frame"), c = cv.style;
+  if (!fr) { box.style.background = ""; c.left = c.top = "0"; c.width = c.height = "100%"; box.style.aspectRatio = `${cv.width}/${cv.height}`; fitFrame(); return; }
+  const ih = 1 / fr.aspect, W = 1 + 2 * fr.side, H = ih + fr.top + fr.bottom;
+  box.style.aspectRatio = `${W}/${H}`; box.style.background = fr.paper; fitFrame();
+  c.left = (fr.side / W) * 100 + "%"; c.width = (1 / W) * 100 + "%";
+  c.top = (fr.top / H) * 100 + "%"; c.height = (ih / H) * 100 + "%";
+}
+// size the viewfinder box to fit the space at its aspect ratio
+function fitFrame() {
+  const v = $("view"), box = $("frame"), [w, h] = (box.style.aspectRatio || "3/4").split("/").map(Number);
+  const r = w / h, vw = v.clientWidth, vh = v.clientHeight; if (!vw || !vh) return;
+  box.style.width = Math.min(vw, vh * r) + "px";
+}
+addEventListener("resize", fitFrame);
 function layout() {
   const [sw, sh] = srcSize(); if (!sw) return;
   let r = RATIOS[st.ratio][1];
   if (sw > sh) r = 1 / r; // landscape source (e.g. imported photo)
+  const fr = frameOf(FILTERS[st.look]); if (fr) r = fr.aspect;
   const crop = cropFor(sw, sh, r);
   // cap preview to ~1440 px tall for speed; capture renders full size
   const scale = Math.min(1, 1440 / (sh * crop[3]));
   cv.width = Math.round(sw * crop[2] * scale); cv.height = Math.round(sh * crop[3] * scale);
-  $("frame").style.aspectRatio = `${cv.width}/${cv.height}`;
-  st.crop = crop;
+  st.crop = crop; placeFrame();
 }
 
 // ---------- camera ----------
@@ -240,7 +263,8 @@ function selectLook(i, scroll = true) {
   if (i === st.look && !scroll) return;
   st.look = i; store("lookId", FILTERS[i].id); syncControls();
   [...$("looks").children].forEach((b, j) => { b.classList.toggle("sel", j === i); b.setAttribute("aria-selected", j === i); });
-  $("frame").classList.toggle("instant", FILTERS[i].frame === "instant");
+  if (frameOf(FILTERS[i]) || st.framed) layout();
+  st.framed = !!frameOf(FILTERS[i]);
   if (FILTERS[i].leak) st.leak = randLeak();
   if (scroll) $("looks").children[i].scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
   const lb = $("label"); lb.textContent = FILTERS[i].name; lb.classList.add("on");
@@ -339,7 +363,7 @@ async function capture() {
   OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: amount() / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak });
   st.leak = randLeak();
   let final = out;
-  if (FILTERS[st.look].frame === "instant") final = instantFrame(out);
+  const fr = frameOf(FILTERS[st.look]); if (fr) final = printFrame(out, fr);
   const blob = await new Promise((r) => final.toBlob(r, "image/jpeg", 0.93));
   if (!blob) throw new Error("the image was empty");
   const thumb = await makeSmall(final);
@@ -348,12 +372,14 @@ async function capture() {
   await db.put(item);
   shots.unshift(item); setThumb();
 }
-// instant-print border: thin sides and top, deep bottom
-function instantFrame(img) {
-  const side = Math.round(img.width * 0.055), bottom = Math.round(img.width * 0.22);
-  const c = document.createElement("canvas"); c.width = img.width + side * 2; c.height = img.height + side + bottom;
-  const x = c.getContext("2d"); x.fillStyle = "#f3efe6"; x.fillRect(0, 0, c.width, c.height);
-  x.drawImage(img, side, side); return c;
+// draw the picture onto its print card
+function printFrame(img, fr) {
+  const w = img.width, c = document.createElement("canvas");
+  c.width = Math.round(w * (1 + 2 * fr.side)); c.height = Math.round(img.height + w * (fr.top + fr.bottom));
+  const x = c.getContext("2d"); x.fillStyle = fr.paper; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(img, Math.round(w * fr.side), Math.round(w * fr.top));
+  x.fillStyle = "rgba(0,0,0,.08)"; x.fillRect(Math.round(w * fr.side), Math.round(w * fr.top), img.width, 2); // slight inset edge
+  return c;
 }
 async function makeSmall(src) {
   const c = document.createElement("canvas"); const s = 240 / Math.max(src.width, src.height);
@@ -416,7 +442,7 @@ $("rollSave").onclick = async () => {
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 3200); }
 
 // ---------- boot ----------
-renderLooks(); syncControls(); $("frame").classList.toggle("instant", FILTERS[st.look].frame === "instant");
+renderLooks(); syncControls(); st.framed = !!frameOf(FILTERS[st.look]);
 requestAnimationFrame(() => $("looks").children[st.look]?.scrollIntoView({ inline: "center", block: "nearest" }));
 db.all().then((a) => { shots = (a || []).sort((x, y) => y.id - x.id); setThumb(); });
 if (R) { startCamera().then(() => requestAnimationFrame(tick)); }

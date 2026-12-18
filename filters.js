@@ -13,10 +13,11 @@
 // softness          0..100 blur mixed in
 // edgeBlur          0..100 blur that grows toward the edges
 // vignette, grain   0..100;  grainSize 1..3
-// fringe            colour fringing in px;  leak: "random";  frame: "instant"
+// fringe            colour fringing in px;  leak: "random"
+// frame             print border: "instant" (square), "mini", "wide" or "peel" (dark border); also sets the crop
 // bands             per-colour tweaks: { red|green|blue: [hue shift in degrees, saturation -100..100] }
 
-export const GROUPS = ["Everyday", "Film", "Mono", "Optical"];
+export const GROUPS = ["Everyday", "Film", "Mono", "Optical", "Instant"];
 
 export const FILTERS = [
   // Everyday color
@@ -35,9 +36,17 @@ export const FILTERS = [
   { id: "faded70s", group: 1, name: "Faded ’70s", contrast: -15, black: 40, white: 235, sat: -25, temp: 12, tint: 8, shadows: [300, 10], highs: [55, 20], grain: 20, grainSize: 2, vignette: 25 },
   { id: "throwaway", group: 1, name: "Throwaway", exposure: 0.15, contrast: 20, black: 12, sat: 5, tint: -8, shadows: [120, 15], grain: 40, grainSize: 2, vignette: 35, fringe: 1.5, leak: "random" },
   { id: "pocket03", group: 1, name: "Pocket ’03", contrast: 20, curve: [[192, 215]], sat: 10, temp: 8, bloom: 20, softness: 10, grain: 10, grainSize: 1, fringe: 0.5 },
-  { id: "instant", group: 1, name: "Instant", contrast: -20, black: 30, white: 238, curve: [[192, 200]], sat: -20, temp: 5, shadows: [170, 20], highs: [50, 15], softness: 15, vignette: 30, grain: 12, frame: "instant" },
   { id: "cross", group: 1, name: "Cross", contrast: 35, black: 10, sat: 25, shadows: [220, 30], highs: [70, 35], grain: 15, vignette: 20 },
   { id: "silverbleach", group: 1, name: "Silverbleach", contrast: 40, curve: [[64, 50]], sat: -50, temp: -4, grain: 20, vignette: 15 },
+  // Instant prints
+  { id: "instant", group: 4, name: "Instant", contrast: -20, black: 30, white: 238, curve: [[192, 200]], sat: -20, temp: 5, shadows: [170, 20], highs: [50, 15], softness: 15, vignette: 30, grain: 12, frame: "instant" },
+  { id: "seventytwo", group: 4, name: "Seventy-Two", contrast: -15, black: 28, white: 232, sat: -30, temp: 18, tint: 4, shadows: [20, 20], highs: [45, 25], softness: 25, bloom: 15, vignette: 30, grain: 15, frame: "instant" },
+  { id: "expired", group: 4, name: "Expired Pack", contrast: -10, black: 35, white: 230, sat: -20, temp: 10, tint: 18, shadows: [190, 30], highs: [30, 30], vignette: 40, grain: 20, leak: "random", bands: { green: [-20, -30] }, frame: "instant" },
+  { id: "flashparty", group: 4, name: "Party Flash", exposure: 0.2, contrast: 15, black: 20, curve: [[192, 220]], sat: 5, temp: 6, bloom: 15, softness: 10, vignette: 60, grain: 10, frame: "instant" },
+  { id: "instantmono", group: 4, name: "Instant Mono", mono: [0.30, 0.59, 0.11], contrast: -10, black: 25, white: 235, shadows: [30, 10], softness: 10, vignette: 25, grain: 10, frame: "instant" },
+  { id: "minicard", group: 4, name: "Mini", exposure: 0.15, contrast: 8, black: 12, sat: 5, vibrance: 10, temp: 3, shadows: [200, 8], highs: [40, 8], softness: 5, bloom: 10, vignette: 15, grain: 8, frame: "mini" },
+  { id: "wideprint", group: 4, name: "Wide Print", black: 15, white: 242, sat: -10, temp: -3, shadows: [175, 18], highs: [50, 10], softness: 8, vignette: 20, grain: 10, frame: "wide" },
+  { id: "peelapart", group: 4, name: "Peel-Apart", contrast: 15, black: 10, sat: -15, temp: -8, tint: -6, shadows: [160, 20], highs: [60, 10], vignette: 15, grain: 12, frame: "peel" },
   // Monochrome
   { id: "silver", group: 2, name: "Silver", mono: [0.30, 0.59, 0.11], contrast: 12, curve: [[64, 70]], grain: 8, grainSize: 1 },
   { id: "street400", group: 2, name: "Street 400", mono: [0.35, 0.50, 0.15], contrast: 25, curve: [[64, 48]], grain: 35, grainSize: 2, vignette: 10 },
