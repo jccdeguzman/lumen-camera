@@ -148,6 +148,7 @@ const st = {
   timer: store("timer") ?? 0,
   grid: store("grid") ?? false,
   facing: store("facing") ?? "environment",
+  frameSel: store("frameSel") ?? "auto", paper: store("paper") ?? "auto",
   stream: null, still: null, live: false, compare: false, busy: false, leak: randLeak(),
 };
 
@@ -175,7 +176,14 @@ const FRAMES = {
   wide: { aspect: 99 / 62, side: 0.045, top: 0.07, bottom: 0.17, paper: "#f4f2ec" },     // landscape print
   peel: { aspect: 3 / 4, side: 0.05, top: 0.05, bottom: 0.08, paper: "#1d1916" },        // peel-apart, dark border
 };
-const frameOf = (f) => FRAMES[f.frame] || null;
+const FRAME_NAMES = { auto: "Look's own", none: "None", instant: "Square", mini: "Mini", wide: "Wide", peel: "Peel-Apart" };
+const PAPERS = { auto: ["Default", null], cream: ["Cream", "#f3efe6"], white: ["White", "#fbfbf9"], black: ["Black", "#141312"], kraft: ["Kraft", "#c9b08a"], sage: ["Sage", "#c9d3c1"], blush: ["Blush", "#efd6d2"] };
+// the frame in use: the person's pick wins over the look's own frame
+function frameOf(f) {
+  const sel = st.frameSel ?? "auto", key = sel === "auto" ? f.frame : sel === "none" ? null : sel;
+  const fr = FRAMES[key]; if (!fr) return null;
+  const p = PAPERS[st.paper]?.[1]; return p ? { ...fr, paper: p } : fr;
+}
 function placeFrame() {
   const fr = frameOf(FILTERS[st.look]), box = $("frame"), c = cv.style;
   if (!fr) { box.style.background = ""; c.left = c.top = "0"; c.width = c.height = "100%"; box.style.aspectRatio = `${cv.width}/${cv.height}`; fitFrame(); return; }
@@ -299,6 +307,10 @@ $("frame").addEventListener("contextmenu", (e) => e.preventDefault());
 // ---------- controls ----------
 const amount = () => st.amounts[FILTERS[st.look].id] ?? 100;
 function syncControls() {
+  const fon = !!frameOf(FILTERS[st.look]);
+  $("frameBtn").textContent = st.frameSel === "auto" ? "Frame" : FRAME_NAMES[st.frameSel];
+  $("frameBtn").classList.toggle("on", st.frameSel !== "auto");
+  $("ratio").disabled = fon; $("ratio").style.opacity = fon ? 0.35 : 1;
   $("ratio").textContent = RATIOS[st.ratio][0];
   $("timer").textContent = st.timer ? `${TIMERS[st.timer]}s` : "Timer off";
   $("timer").classList.toggle("on", !!st.timer);
@@ -309,6 +321,17 @@ function syncControls() {
 $("ratio").onclick = () => { st.ratio = (st.ratio + 1) % RATIOS.length; store("ratio", st.ratio); syncControls(); layout(); };
 $("timer").onclick = () => { st.timer = (st.timer + 1) % TIMERS.length; store("timer", st.timer); syncControls(); };
 $("gridBtn").onclick = () => { st.grid = !st.grid; store("grid", st.grid); syncControls(); };
+// frame picker
+function renderSheet() {
+  $("frameChips").innerHTML = Object.entries(FRAME_NAMES).map(([k, n]) => `<button data-k="${k}" class="${st.frameSel === k ? "sel" : ""}">${n}</button>`).join("");
+  $("paperChips").innerHTML = Object.entries(PAPERS).map(([k, [n, c]]) => `<button data-k="${k}" class="${st.paper === k ? "sel" : ""}">${c ? `<i style="background:${c}"></i>` : ""}${n}</button>`).join("");
+  $("sheetNote").textContent = st.frameSel === "auto" ? "Instant looks bring their own border. Pick one here to put any look on any border." : "This border is used with every look until you set it back to Look's own.";
+}
+$("frameBtn").onclick = () => { renderSheet(); $("sheet").classList.add("on"); };
+$("sheetDone").onclick = () => $("sheet").classList.remove("on");
+$("frameChips").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; st.frameSel = b.dataset.k; store("frameSel", st.frameSel); applyFrame(); };
+$("paperChips").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; st.paper = b.dataset.k; store("paper", st.paper); applyFrame(); };
+function applyFrame() { renderSheet(); st.framed = !!frameOf(FILTERS[st.look]); layout(); syncControls(); }
 $("amt").oninput = (e) => { const v = +e.target.value; st.amounts[FILTERS[st.look].id] = v; $("amtV").textContent = v; store("amounts", st.amounts); };
 $("flip").onclick = () => {
   if (st.still && !st.live) return toast("Switching cameras needs the live camera.");
