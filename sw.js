@@ -1,6 +1,6 @@
 // Offline support: always try the network first (so updates show at once),
 // fall back to the cached copy when offline.
-const CACHE = "lumen-v5";
+const CACHE = "lumen-v6";
 const FILES = ["./", "index.html", "app.js", "filters.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-512-maskable.png"];
 self.addEventListener("install", (e) => {

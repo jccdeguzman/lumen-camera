@@ -7,7 +7,7 @@ const VS = `attribute vec2 p;varying vec2 uv;varying vec2 sc;uniform vec4 crop;u
 void main(){vec2 t=p*.5+.5;sc=t;t.y=1.-t.y;if(flipX>.5)t.x=1.-t.x;uv=crop.xy+t*crop.zw;gl_Position=vec4(p,0,1);}`;
 
 const FS = `precision highp float;
-varying vec2 uv;varying vec2 sc;uniform sampler2D tex;uniform sampler2D lut;
+varying vec2 uv;varying vec2 sc;uniform sampler2D tex;uniform sampler2D lut;uniform sampler2D mask;uniform float portrait;
 uniform vec2 res;uniform vec2 texel;uniform float seed;uniform float amount;
 uniform float exposure,temp,tint,contrast,sat,vib,mono,halation,bloom,softness,edgeBlur,vignette,grain,grainSize,fringe;
 uniform vec3 monoMix,shTint,hiTint,leak,bandShift,bandSat;uniform float bands;
@@ -26,6 +26,12 @@ void main(){
  vec3 o=texture2D(tex,uv).rgb;vec3 c=o;
  if(fringe>0.){vec2 off=(sc-.5)*2.*fringe*texel*res.y/1080.;
   c=vec3(texture2D(tex,uv+off).r,o.g,texture2D(tex,uv-off).b);}
+ if(portrait>0.){float m=smoothstep(.25,.75,texture2D(mask,uv).r);
+  if(m<.99){float R=portrait*res.y*.03;vec3 acc=vec3(0);float wsum=0.;
+   for(int i=0;i<32;i++){float fi=float(i);float rr=sqrt((fi+.5)/32.)*R;float a=fi*2.39996;
+    vec2 q=uv+vec2(cos(a),sin(a))*rr*texel;float mq=texture2D(mask,q).r;
+    vec3 s=texture2D(tex,q).rgb;float w=(1.+4.*pow(dot(s,L),4.))*(1.-mq*.9);acc+=s*w;wsum+=w;}
+   c=mix(acc/max(wsum,1e-3),c,m);}}
  float soft=clamp(softness+edgeBlur*smoothstep(.3,1.,er)*1.6,0.,1.);
  float glowAmt=halation+bloom;vec3 glow=vec3(0);
  if(soft>0.||glowAmt>0.){
@@ -99,14 +105,20 @@ class Renderer {
     const mk = (unit) => { gl.activeTexture(gl.TEXTURE0 + unit); const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
         gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
-    this.lutTex = mk(1); this.srcTex = mk(0);
-    gl.uniform1i(gl.getUniformLocation(pr, "tex"), 0); gl.uniform1i(gl.getUniformLocation(pr, "lut"), 1);
+    this.maskTex = mk(2); this.lutTex = mk(1); this.srcTex = mk(0);
+    gl.uniform1i(gl.getUniformLocation(pr, "tex"), 0); gl.uniform1i(gl.getUniformLocation(pr, "lut"), 1); gl.uniform1i(gl.getUniformLocation(pr, "mask"), 2);
     this.u = {}; this.lutFor = null;
   }
   loc(n) { return this.u[n] ??= this.gl.getUniformLocation(this.pr, n); }
   // src: video/image/canvas; sw,sh: source size; crop: [x,y,w,h] in 0..1
-  draw(src, sw, sh, crop, f, { amount = 1, flip = false, seed = 0, leak = [0, 0, 0] } = {}) {
+  draw(src, sw, sh, crop, f, { amount = 1, flip = false, seed = 0, leak = [0, 0, 0], blur = 0, mask = null } = {}) {
     const gl = this.gl, u = (n, v) => gl.uniform1f(this.loc(n), v);
+    if (mask && this.maskVer !== mask.ver) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, mask.w, mask.h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, mask.data);
+      gl.activeTexture(gl.TEXTURE0); this.maskVer = mask.ver;
+    }
+    u("portrait", mask ? blur : 0);
     if (this.lutFor !== f) {
       gl.activeTexture(gl.TEXTURE1);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 256, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, f._lut ??= buildLut(f));
@@ -148,6 +160,7 @@ const st = {
   timer: store("timer") ?? 0,
   grid: store("grid") ?? false,
   facing: store("facing") ?? "environment",
+  zoom: 1, digital: 1, portrait: false, mask: null, depth: 0,
   frameSel: store("frameSel") ?? "auto", paper: store("paper") ?? "auto",
   stream: null, still: null, live: false, compare: false, busy: false, leak: randLeak(),
 };
@@ -228,7 +241,60 @@ async function startCamera() {
   st.live = true; st.still = null;
   $("msg").classList.remove("on");
   await new Promise((r) => video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true }));
+  await pickMultiLens();
+  setupZoom();
   layout(); setTimeout(makeThumbs, 600);
+}
+// On iPhones with several back lenses, the combined "triple / dual wide" camera lets zoom slide
+// from the ultra-wide (0.5x) to the telephoto like the built-in Camera app.
+async function pickMultiLens() {
+  if (st.facing !== "environment" || st.triedMulti) return;
+  st.triedMulti = true;
+  try {
+    const track = st.stream.getVideoTracks()[0];
+    if (/triple|dual/i.test(track.label)) return;
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    const multi = devs.find((d) => /triple/i.test(d.label)) || devs.find((d) => /dual wide/i.test(d.label)) || devs.find((d) => /dual/i.test(d.label) && !/front/i.test(d.label));
+    if (!multi) return;
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: multi.deviceId }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
+    st.stream.getTracks().forEach((t) => t.stop());
+    st.stream = s; video.srcObject = s; await video.play().catch(() => {});
+    await new Promise((r) => (video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true })));
+  } catch {}
+}
+function setupZoom() {
+  const track = st.stream?.getVideoTracks()[0];
+  const cap = track?.getCapabilities?.().zoom;
+  // ultra-wide is part of the triple / dual-wide camera, where hardware zoom 1 = the 0.5x view
+  const scale = /triple|dual wide/i.test(track?.label || "") ? 2 : 1;
+  st.hw = cap && cap.max > cap.min ? { track, min: cap.min / scale, max: Math.min(cap.max / scale, 15), scale } : null;
+  st.zoomMin = st.hw ? Math.min(1, st.hw.min) : 1;
+  st.zoomMax = st.hw ? st.hw.max : 5;
+  st.digital = 1;
+  setZoom(1, true);
+}
+let zoomQ = null, zoomBusy = false;
+function setZoom(z, quiet) {
+  z = Math.max(st.zoomMin ?? 1, Math.min(st.zoomMax ?? 5, z));
+  st.zoom = z;
+  if (st.hw && st.live) {
+    st.digital = 1; zoomQ = z * st.hw.scale;
+    if (!zoomBusy) (async function run() { zoomBusy = true; while (zoomQ !== null) { const q = zoomQ; zoomQ = null;
+      await st.hw.track.applyConstraints({ advanced: [{ zoom: q }] }).catch(() => {}); } zoomBusy = false; })();
+  } else st.digital = Math.max(1, z);
+  renderZoom(quiet);
+}
+function renderZoom(quiet) {
+  const stops = [st.zoomMin < 0.95 ? 0.5 : null, 1, 2, st.zoomMax >= 3 ? 3 : null].filter((v) => v !== null);
+  const near = stops.reduce((b, v) => (Math.abs(Math.log(v / st.zoom)) < Math.abs(Math.log(b / st.zoom)) ? v : b), stops[0]);
+  const fmt = (v) => (v < 1 ? "." + Math.round(v * 10) : Number.isInteger(v) ? String(v) : v.toFixed(1)) ;
+  $("zoom").innerHTML = stops.map((v) => `<button data-z="${v}" class="${v === near ? "sel" : ""}">${v === near ? fmt(+st.zoom.toFixed(1)) + "×" : fmt(v)}</button>`).join("");
+  if (!quiet) { const lb = $("label"); lb.textContent = fmt(+st.zoom.toFixed(1)) + "×"; lb.classList.add("on"); clearTimeout(selectLook.t); selectLook.t = setTimeout(() => lb.classList.remove("on"), 700); }
+}
+// crop after digital zoom, centred
+function effCrop() {
+  const c = st.crop, d = st.digital || 1; if (d === 1) return c;
+  return [c[0] + (c[2] * (1 - 1 / d)) / 2, c[1] + (c[3] * (1 - 1 / d)) / 2, c[2] / d, c[3] / d];
 }
 function noCamera(why) {
   st.live = false;
@@ -238,14 +304,53 @@ function showMsg(t, p, btn) {
   $("msgT").textContent = t; $("msgP").textContent = p; $("msgB").hidden = !btn; $("msg").classList.add("on");
 }
 
+// ---------- portrait mode ----------
+// Finds people in the frame (on-device, no upload) and blurs everything else.
+let seg = null, segLoading = null, segBusy = false, segT = 0;
+async function loadSeg() {
+  segLoading ??= (async () => {
+    const { FilesetResolver, ImageSegmenter } = await import("./vendor/mediapipe/vision_bundle.mjs");
+    const files = await FilesetResolver.forVisionTasks(new URL("vendor/mediapipe", location.href).href);
+    const opts = (delegate) => ({ baseOptions: { modelAssetPath: "vendor/mediapipe/selfie_segmenter.tflite", delegate },
+      runningMode: "VIDEO", outputConfidenceMasks: true, outputCategoryMask: false });
+    seg = await ImageSegmenter.createFromOptions(files, opts("GPU")).catch(() => ImageSegmenter.createFromOptions(files, opts("CPU")));
+  })();
+  return segLoading;
+}
+function segment() {
+  if (!seg || segBusy) return;
+  const now = performance.now(); if (now - segT < 60 && !st.still) return; // ~15 updates a second is plenty
+  segBusy = true; segT = Math.max(now, segT + 1);
+  try {
+    seg.segmentForVideo(st.still || video, segT, (r) => {
+      const m = r.confidenceMasks?.[0]; if (!m) return;
+      const f = m.getAsFloat32Array(), d = st.mask?.data?.length === f.length ? st.mask.data : new Uint8Array(f.length);
+      for (let i = 0; i < f.length; i++) d[i] = f[i] * 255;
+      st.mask = { data: d, w: m.width, h: m.height, ver: (st.mask?.ver || 0) + 1 };
+    });
+  } catch {}
+  segBusy = false;
+}
+async function setMode(p) {
+  st.portrait = p; store("portrait", p);
+  document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("sel", (b.dataset.m === "portrait") === p));
+  $("depthRow").hidden = !p;
+  if (p && !seg) { toast("Loading portrait mode…"); try { await loadSeg(); toast("Portrait mode works best with a person 1–2 m away."); } catch { toast("Portrait mode couldn't start on this device."); st.portrait = false; setMode(false); } }
+}
+$("modes").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setMode(b.dataset.m === "portrait"); });
+$("depth").oninput = (e) => { st.depth = depthFromF(+e.target.value); $("depthV").textContent = "f/" + (+e.target.value).toFixed(1); store("fstop", +e.target.value); };
+const depthFromF = (f) => Math.max(0, Math.min(1, (16 - f) / (16 - 1.4))) ** 1.5;
+
 // ---------- render loop ----------
 const frameMeta = "requestVideoFrameCallback" in HTMLVideoElement.prototype;
 function tick() {
   if (R && (st.still || (st.live && video.readyState >= 2))) {
     const [sw, sh] = srcSize();
     const look = st.compare ? FILTERS[0] : FILTERS[st.look];
-    R.draw(st.still || video, sw, sh, st.crop, look, {
+    if (st.portrait) segment();
+    R.draw(st.still || video, sw, sh, effCrop(), look, {
       amount: st.compare ? 0 : amount() / 100, flip: st.live && st.facing === "user", seed: (performance.now() / 1000) % 10, leak: st.leak,
+      blur: st.compare ? 0 : st.depth, mask: st.portrait ? st.mask : null,
     });
   }
   if (frameMeta && st.live && !st.still) video.requestVideoFrameCallback(tick); else requestAnimationFrame(tick);
@@ -292,10 +397,21 @@ $("looks").addEventListener("scroll", () => {
 
 // swipe on the viewfinder to change look, hold to compare with original
 let tx = null, holdT;
-$("frame").addEventListener("pointerdown", (e) => { tx = e.clientX; holdT = setTimeout(() => (st.compare = true), 350); });
+$("frame").addEventListener("pointerdown", (e) => { if (pinch) return; tx = e.clientX; holdT = setTimeout(() => (st.compare = true), 350); });
+let pinch = null;
+$("frame").addEventListener("touchstart", (e) => {
+  if (e.touches.length === 2) { clearTimeout(holdT); tx = null; st.compare = false;
+    const [a, b] = e.touches; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z: st.zoom || 1 }; }
+}, { passive: true });
+$("frame").addEventListener("touchmove", (e) => {
+  if (!pinch || e.touches.length !== 2) return; e.preventDefault();
+  const [a, b] = e.touches; setZoom(pinch.z * (Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d));
+}, { passive: false });
+$("frame").addEventListener("touchend", (e) => { if (e.touches.length < 2) setTimeout(() => (pinch = null), 50); });
+$("zoom").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setZoom(+b.dataset.z); });
 const endPress = (e) => {
   clearTimeout(holdT);
-  if (!st.compare && tx !== null && e.clientX !== undefined) {
+  if (!st.compare && !pinch && tx !== null && e.clientX !== undefined) {
     const dx = e.clientX - tx; if (Math.abs(dx) > 40) selectLook(st.look + (dx < 0 ? 1 : -1));
   }
   st.compare = false; tx = null;
@@ -335,7 +451,7 @@ function applyFrame() { renderSheet(); st.framed = !!frameOf(FILTERS[st.look]); 
 $("amt").oninput = (e) => { const v = +e.target.value; st.amounts[FILTERS[st.look].id] = v; $("amtV").textContent = v; store("amounts", st.amounts); };
 $("flip").onclick = () => {
   if (st.still && !st.live) return toast("Switching cameras needs the live camera.");
-  st.facing = st.facing === "user" ? "environment" : "user"; store("facing", st.facing);
+  st.facing = st.facing === "user" ? "environment" : "user"; store("facing", st.facing); st.triedMulti = false;
   if (st.still) { st.still = null; }
   startCamera();
 };
@@ -377,13 +493,13 @@ $("shutter").onclick = async () => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function capture() {
-  const [sw, sh] = srcSize(); const crop = st.crop;
+  const [sw, sh] = srcSize(); const crop = effCrop();
   const max = R.gl.getParameter(R.gl.MAX_TEXTURE_SIZE);
   const s = Math.min(1, max / Math.max(sw * crop[2], sh * crop[3]));
   const out = document.createElement("canvas");
   out.width = Math.round(sw * crop[2] * s); out.height = Math.round(sh * crop[3] * s);
   const OR = new Renderer(out);
-  OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: amount() / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak });
+  OR.draw(st.still || video, sw, sh, crop, FILTERS[st.look], { amount: amount() / 100, flip: st.live && !st.still && st.facing === "user", seed: Math.random() * 10, leak: st.leak, blur: st.depth, mask: st.portrait ? st.mask : null });
   st.leak = randLeak();
   let final = out;
   const fr = frameOf(FILTERS[st.look]); if (fr) final = printFrame(out, fr);
@@ -465,7 +581,10 @@ $("rollSave").onclick = async () => {
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 3200); }
 
 // ---------- boot ----------
-renderLooks(); syncControls(); st.framed = !!frameOf(FILTERS[st.look]);
+renderLooks(); syncControls();
+{ const f = store("fstop") ?? 2.8; $("depth").value = f; $("depthV").textContent = "f/" + f.toFixed(1); st.depth = depthFromF(f); }
+if (store("portrait")) setMode(true);
+st.zoomMin = 1; st.zoomMax = 5; renderZoom(true); st.framed = !!frameOf(FILTERS[st.look]);
 requestAnimationFrame(() => $("looks").children[st.look]?.scrollIntoView({ inline: "center", block: "nearest" }));
 db.all().then((a) => { shots = (a || []).sort((x, y) => y.id - x.id); setThumb(); });
 if (R) { startCamera().then(() => requestAnimationFrame(tick)); }
