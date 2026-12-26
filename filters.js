@@ -14,10 +14,11 @@
 // edgeBlur          0..100 blur that grows toward the edges
 // vignette, grain   0..100;  grainSize 1..3
 // fringe            colour fringing in px;  leak: "random"
+// snow              falling snow overlay, 0..100 (animated in the preview, frozen in the photo)
 // frame             print border: "instant" (square), "mini", "wide" or "peel" (dark border); also sets the crop
 // bands             per-colour tweaks: { red|green|blue: [hue shift in degrees, saturation -100..100] }
 
-export const GROUPS = ["Everyday", "Film", "Mono", "Optical", "Instant"];
+export const GROUPS = ["Everyday", "Film", "Mono", "Optical", "Instant", "Holiday"];
 
 export const FILTERS = [
   // Everyday color
@@ -47,6 +48,14 @@ export const FILTERS = [
   { id: "minicard", group: 4, name: "Mini", exposure: 0.15, contrast: 8, black: 12, sat: 5, vibrance: 10, temp: 3, shadows: [200, 8], highs: [40, 8], softness: 5, bloom: 10, vignette: 15, grain: 8, frame: "mini" },
   { id: "wideprint", group: 4, name: "Wide Print", black: 15, white: 242, sat: -10, temp: -3, shadows: [175, 18], highs: [50, 10], softness: 8, vignette: 20, grain: 10, frame: "wide" },
   { id: "peelapart", group: 4, name: "Peel-Apart", contrast: 15, black: 10, sat: -15, temp: -8, tint: -6, shadows: [160, 20], highs: [60, 10], vignette: 15, grain: 12, frame: "peel" },
+  // Holiday: old Christmas photos and home movies
+  { id: "tinsel82", group: 5, name: "Tinsel ’82", exposure: 0.1, contrast: 15, black: 14, white: 240, sat: 15, temp: 18, tint: 4, highs: [40, 15], halation: 30, vignette: 35, grain: 25, grainSize: 2, bands: { red: [0, 25], green: [-8, 10] } },
+  { id: "treelights", group: 5, name: "Tree Lights", exposure: -0.1, contrast: 20, black: 8, sat: 10, temp: 15, bloom: 45, halation: 35, vignette: 40, grain: 18, grainSize: 2, bands: { red: [0, 20], green: [0, 15] } },
+  { id: "candlelight", group: 5, name: "Candlelight", exposure: -0.2, contrast: 12, black: 10, sat: -10, temp: 35, tint: 4, highs: [35, 30], bloom: 30, softness: 8, vignette: 45, grain: 22, grainSize: 2 },
+  { id: "mantel", group: 5, name: "Mantel Print", contrast: -12, black: 38, white: 232, sat: -15, temp: 12, tint: 14, shadows: [320, 15], highs: [45, 25], vignette: 30, grain: 22, grainSize: 2, bands: { red: [-5, 15] } },
+  { id: "homemovie", group: 5, name: "Home Movie", contrast: 18, black: 20, white: 232, sat: -5, temp: 20, tint: 6, shadows: [30, 15], halation: 15, softness: 18, vignette: 55, grain: 50, grainSize: 3, fringe: 1.2, leak: "random" },
+  { id: "snowday", group: 5, name: "Snow Day", exposure: 0.2, contrast: 5, black: 18, white: 248, sat: -10, temp: -10, shadows: [210, 20], highs: [40, 10], vignette: 15, grain: 15, snow: 60 },
+  { id: "xmascard", group: 5, name: "Christmas Card", contrast: 10, black: 10, sat: 10, temp: 6, softness: 10, bloom: 20, vignette: 20, grain: 8, snow: 30, bands: { red: [0, 30], green: [10, 20] }, frame: "instant" },
   // Monochrome
   { id: "silver", group: 2, name: "Silver", mono: [0.30, 0.59, 0.11], contrast: 12, curve: [[64, 70]], grain: 8, grainSize: 1 },
   { id: "street400", group: 2, name: "Street 400", mono: [0.35, 0.50, 0.15], contrast: 25, curve: [[64, 48]], grain: 35, grainSize: 2, vignette: 10 },

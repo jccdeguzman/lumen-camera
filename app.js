@@ -10,7 +10,7 @@ const FS = `precision highp float;
 varying vec2 uv;varying vec2 sc;uniform sampler2D tex;uniform sampler2D lut;uniform sampler2D mask;uniform float portrait;
 uniform vec2 res;uniform vec2 texel;uniform float seed;uniform float amount;
 uniform float exposure,temp,tint,contrast,sat,vib,mono,halation,bloom,softness,edgeBlur,vignette,grain,grainSize,fringe;
-uniform vec3 monoMix,shTint,hiTint,leak,bandShift,bandSat;uniform float bands;
+uniform vec3 monoMix,shTint,hiTint,leak,bandShift,bandSat;uniform float bands,snow;
 const vec3 L=vec3(.2126,.7152,.0722);
 float hash(vec2 p){p=fract(p*vec2(443.897,441.423));p+=dot(p,p.yx+19.19);return fract((p.x+p.y)*p.x);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -56,6 +56,13 @@ void main(){
  c*=1.-vignette*.85*smoothstep(.35,1.15,er);
  if(leak.z>0.){vec2 lv=(sc-leak.xy)*vec2(asp,1.);float m=exp(-dot(lv,lv)*2.5)*leak.z;
   c=1.-(1.-clamp(c,0.,1.))*(1.-vec3(1.,.42,.12)*m);}
+ if(snow>0.){float fl=0.;
+  for(int i=0;i<3;i++){float fi=float(i);float sc2=7.+fi*6.;
+   vec2 p=sc*vec2(asp,1.)*sc2;p.y+=seed*(.35+fi*.25)*sc2*.12;p.x+=sin(p.y*.6+fi*2.1+seed*.5)*.25;
+   vec2 cl=floor(p),fp=fract(p)-.5;float h=hash(cl+fi*17.3);
+   vec2 off=(vec2(hash(cl+1.7),hash(cl+3.9))-.5)*.6;float r=(.06+.08*hash(cl+7.7))*(1.-fi*.18);
+   fl=max(fl,step(1.-snow*.6,h)*smoothstep(r,r*.35,length(fp-off))*(1.-fi*.25));}
+  c=mix(c,vec3(.97,.98,1.),fl*.92);}
  if(grain>0.){vec2 q=gl_FragCoord.xy/(grainSize*res.y/1440.);
   float n=noise(q+seed*91.7)*.6+noise(q*2.1-seed*37.3)*.4;
   float lm=clamp(dot(c,L),0.,1.);c+=(n-.5)*grain*.3*(1.-pow(abs(lm-.5)*2.,2.)*.6);}
@@ -137,7 +144,7 @@ class Renderer {
     gl.uniform3fv(this.loc("shTint"), hueTint(f.shadows, 0.55));
     gl.uniform3fv(this.loc("hiTint"), hueTint(f.highs, 0.45));
     for (const k of ["halation", "bloom", "softness", "edgeBlur", "vignette", "grain"]) u(k, (f[k] ?? 0) / 100);
-    u("grainSize", 1 + (f.grainSize ?? 1.5) * 0.6); u("fringe", f.fringe ?? 0);
+    u("grainSize", 1 + (f.grainSize ?? 1.5) * 0.6); u("snow", (f.snow ?? 0) / 100); u("fringe", f.fringe ?? 0);
     gl.uniform3fv(this.loc("leak"), f.leak ? leak : [0, 0, 0]);
     const b = f.bands || {}, band = (k, i) => (b[k]?.[i] ?? 0);
     u("bands", f.bands ? 1 : 0);
